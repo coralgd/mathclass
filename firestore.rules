@@ -1,0 +1,39 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function isSignedIn() { return request.auth != null; }
+    function isElder() { return isSignedIn() && get(/databases/$(database)/documents/users/$(request.auth.token.email)).data.role == 'elder'; }
+    function isModer() { return isSignedIn() && ['moder','elder'].hasAny([get(/databases/$(database)/documents/users/$(request.auth.token.email)).data.role]); }
+
+    match /users/{email} {
+      allow read: if isSignedIn();
+      allow create: if isSignedIn() && request.auth.token.email == email;
+      allow update: if isSignedIn() && request.auth.token.email == email;
+      allow update, delete: if isModer();
+    }
+
+    match /leaderboard/{email} {
+      allow read: if isSignedIn();
+      allow create, update, delete: if isSignedIn() && request.auth.token.email == email;
+      allow update: if isModer();
+    }
+
+    match /leaderboardresults/{docId} {
+      allow read: if true;
+      allow write: if isModer();
+    }
+
+    match /blocked/{device} {
+      allow read: if isModer();
+      allow write: if isElder();
+    }
+
+    match /Assets/{docId} {
+      allow read, write: if false; // только через сервер/Cloud Functions
+    }
+
+    match /emailCodes/{email} {
+      allow read, write: if false; // только сервер
+    }
+  }
+}
