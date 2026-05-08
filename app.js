@@ -1,92 +1,160 @@
-import { db, call, doc, getDoc, getDocs, setDoc, updateDoc, collection, query, where } from './firebase.js';
+import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.5/firebase-app.js";
+import {
+  getFirestore,
+  doc,
+  getDoc,
+  setDoc,
+  updateDoc,
+  collection,
+  getDocs,
+  query,
+  orderBy,
+  where,
+  addDoc,
+  serverTimestamp,
+  deleteDoc,
+} from "https://www.gstatic.com/firebasejs/10.12.5/firebase-firestore.js";
 
-const CRITERIA = ['Математические способности','Естественно-научные способности','Гуманитарные способности','Физическая форма','Внешний вид'];
-const app = document.getElementById('app');
-const blockedOverlay = document.getElementById('blocked-overlay');
-
-const session = {
-  email: localStorage.getItem('email') || '',
-  deviceFp: localStorage.getItem('deviceFp') || crypto.randomUUID(),
-  user: null,
+const firebaseConfig = {
+  apiKey: "AIzaSyBE3othIWg7bdyO_MJ4W7kpv-tyVc5KHyA",
+  authDomain: "mathclass-fun.firebaseapp.com",
+  projectId: "mathclass-fun",
+  storageBucket: "mathclass-fun.firebasestorage.app",
+  messagingSenderId: "95480038072",
+  appId: "1:95480038072:web:b086f9cca4c24b623cea4d",
 };
-localStorage.setItem('deviceFp', session.deviceFp);
 
-const el = (html) => { const d = document.createElement('div'); d.innerHTML = html.trim(); return d.firstChild; };
+const app = initializeApp(firebaseConfig);
+const db = getFirestore(app);
+const $app = document.getElementById("app");
+const criteria = ["Математические способности","Естественно-научные способности","Гуманитарные способности","Физическая форма","Внешний вид"];
 
-async function loadUser() {
-  if (!session.email) return (session.user = null);
-  const snap = await getDoc(doc(db, 'users', session.email));
-  session.user = snap.exists() ? snap.data() : null;
+const state = { user: null, device: localStorage.deviceFp || crypto.randomUUID(), voteDraft: null };
+localStorage.deviceFp = state.device;
+
+const h = (s) => s.replace(/[&<>"]/g, (x) => ({"&":"&amp;","<":"&lt;",">":"&gt;","\"":"&quot;"}[x]));
+
+async function loadUser(email){ const d=await getDoc(doc(db,"users",email)); return d.exists()?d.data():null; }
+function saveSession(email){ localStorage.currentUser=email; }
+function logout(){ localStorage.removeItem("currentUser"); state.user=null; router(); }
+
+async function checkBlocked(){
+  const d = await getDoc(doc(db,"blocked",state.device));
+  const blocked = d.exists();
+  document.getElementById("blocked-overlay").classList.toggle("hidden", !blocked);
+  return blocked;
 }
 
-async function isBlocked() {
-  const q = await getDocs(query(collection(db,'blocked'), where('deviceFingerprint','==',session.deviceFp)));
-  return !q.empty;
+async function init(){
+  const email = localStorage.currentUser;
+  if(email){ const u = await loadUser(email); if(u) state.user={email,...u}; }
+  window.addEventListener("hashchange", router);
+  await router();
 }
 
-function goto(page) { location.hash = page; }
-function logout(){ localStorage.removeItem('email'); session.email=''; session.user=null; goto('#/'); }
+function needAuth(){ return !state.user; }
+function needVerification(){ return state.user && state.user.verification !== "verified"; }
 
-async function register(email, password) {
-  await setDoc(doc(db,'users',email), { email, password, deviceFingerprint: session.deviceFp, verification: 'None', emailChecked: false, role: 'player', name: email.split('@')[0], blocked: false, createdAt: Date.now() });
-  await call('sendVerificationCode')({ email, deviceFingerprint: session.deviceFp });
+async function router(){
+  if(await checkBlocked()) return;
+  const p = location.hash || "#/";
+  if(p === "#/" ) return renderLogin();
+  if(p === "#/verify") return renderVerify();
+  if(p === "#/main") return renderMain();
+  if(p === "#/vote") return renderVote();
+  if(p === "#/leaderboard") return renderLeaderboard();
+  if(p === "#/moder") return renderModer("moder");
+  if(p === "#/elder") return renderModer("elder");
+  location.hash="#/";
 }
 
-async function login(email,password){
-  const snap = await getDoc(doc(db,'users',email));
-  if (!snap.exists()) throw new Error('Аккаунт не найден');
-  const u = snap.data();
-  if (u.password !== password) throw new Error('Неверный пароль');
-  localStorage.setItem('email',email); session.email=email; await loadUser();
+function renderLogin(msg=""){
+  $app.innerHTML=`<div class='card'><h2>Вход</h2><input id='email' placeholder='Почта'><input id='password' type='password' placeholder='Пароль'><div class='row'><button id='loginBtn'>Войти</button><button id='regBtn'>Регистрация</button></div><div class='error'>${h(msg)}</div></div>`;
+  document.getElementById("loginBtn").onclick = async()=>{
+    const email=emailEl().value.trim(), password=passEl().value;
+    const user = await loadUser(email);
+    if(!user || user.password!==password) return renderLogin("Неверные данные.");
+    state.user={email,...user}; saveSession(email);
+    location.hash = user.verification === "verified" ? "#/main":"#/verify";
+  };
+  document.getElementById("regBtn").onclick = async()=>{
+    const email=emailEl().value.trim(), password=passEl().value;
+    if(!email || !password) return renderLogin("Заполните поля.");
+    const user = await loadUser(email); if(user) return renderLogin("Почта уже занята.");
+    await setDoc(doc(db,"users",email),{email,password,deviceFingerprint:state.device,verification:"none",emailChecked:false,role:"player",name:email.split("@")[0],createdAt:serverTimestamp()});
+    await setDoc(doc(db,"emailCodes",email),{code:String(Math.floor(100000+Math.random()*900000)),createdAt:serverTimestamp()});
+    alert("Регистрация выполнена. Код сохранен в emailCodes/{email}. Для реальной почты нужен Cloud Function/сервер.");
+    state.user={...(await loadUser(email)),email}; saveSession(email); location.hash="#/verify";
+  };
 }
-
-function authGuard(){ if(!session.user) return goto('#/'); if(session.user.emailChecked!==true || session.user.verification!=='verified') return goto('#/verify'); return true; }
-
-function renderLogin(){
-  app.innerHTML=''; const c=el(`<section class='card'><h2>Вход</h2><div class='row'><input id='email' placeholder='Почта'><input id='pass' type='password' placeholder='Пароль'></div><div class='row'><button class='primary' id='in'>Войти</button><button id='reg'>Регистрация</button></div><p id='msg'></p></section>`); app.appendChild(c);
-  c.querySelector('#in').onclick=async()=>{try{await login(c.querySelector('#email').value,c.querySelector('#pass').value);route();}catch(e){c.querySelector('#msg').className='error';c.querySelector('#msg').textContent=e.message;}};
-  c.querySelector('#reg').onclick=async()=>{try{await register(c.querySelector('#email').value,c.querySelector('#pass').value);await login(c.querySelector('#email').value,c.querySelector('#pass').value);goto('#/verify');}catch(e){c.querySelector('#msg').className='error';c.querySelector('#msg').textContent=e.message;}};
-}
+const emailEl=()=>document.getElementById("email"); const passEl=()=>document.getElementById("password");
 
 async function renderVerify(){
-  if(!session.user) return goto('#/');
-  app.innerHTML=''; const u=session.user;
-  const c=el(`<section class='card'><h2>Верификация</h2><p id='state'></p><div id='box'></div></section>`); app.appendChild(c);
-  c.querySelector('#state').textContent = u.verification==='verified' ? 'верификация получена' : 'Требуется верификация';
-  const box=c.querySelector('#box');
-  if(!u.emailChecked){
-    box.innerHTML=`<input id='code' placeholder='Код из письма'><button class='primary' id='check'>Проверить</button>`;
-    box.querySelector('#check').onclick=async()=>{ await call('confirmEmailCode')({email:session.email,code:box.querySelector('#code').value}); await loadUser(); route(); };
-  } else if(u.verification==='None') {
-    box.innerHTML=`<button class='primary' id='req'>Подать заявку на верификацию</button>`;
-    box.querySelector('#req').onclick=async()=>{ await updateDoc(doc(db,'users',session.email),{verification:'requested'}); await loadUser(); route(); };
-  } else if(u.verification==='requested') { box.innerHTML='<p>Заявка подана, для верификации обратитесь к модератору (возможно он сам к вам подойдет)</p>'; }
-  else if(u.verification==='verified') { box.innerHTML=`<button class='primary' id='home'>Войти</button>`; box.querySelector('#home').onclick=()=>goto('#/home'); }
+  if(needAuth()) return location.hash="#/";
+  state.user = {email:state.user.email,...await loadUser(state.user.email)};
+  const canEnter = state.user.verification === "verified";
+  if(!state.user.emailChecked){
+    $app.innerHTML=`<div class='card'><h2>Подтверждение почты</h2><input id='code' placeholder='Код из письма'><button id='check'>Проверить</button><p class='muted'>Подтверждение почты. Код: XXXXXX. Если вы не регистрировались, сообщите модератору.</p><button class='gray' id='out'>Выйти</button></div>`;
+    document.getElementById("out").onclick=logout;
+    document.getElementById("check").onclick=async()=>{
+      const d=await getDoc(doc(db,"emailCodes",state.user.email));
+      if(!d.exists()||d.data().code!==document.getElementById("code").value.trim()) return alert("Неверный код");
+      await updateDoc(doc(db,"users",state.user.email),{emailChecked:true});
+      router();
+    }; return;
+  }
+  if(state.user.verification === "none"){
+    $app.innerHTML=`<div class='card'><button id='req'>Подать заявку на верификацию</button><button class='gray' id='out'>Выйти</button></div>`;
+    document.getElementById("out").onclick=logout;
+    document.getElementById("req").onclick=async()=>{ await updateDoc(doc(db,"users",state.user.email),{verification:"requested"}); router(); };
+    return;
+  }
+  if(state.user.verification === "requested"){
+    $app.innerHTML=`<div class='card'><p>Заявка подана, для верификации обратитесь к модератору (возможно он сам к вам подойдет)</p><button class='gray' id='out'>Выйти</button></div>`;
+    document.getElementById("out").onclick=logout; return;
+  }
+  $app.innerHTML=`<div class='card'><p>Верификация получена</p>${canEnter?"<button id='go'>Войти</button>":""}<button class='gray' id='out'>Выйти</button></div>`;
+  document.getElementById("out").onclick=logout; const b=document.getElementById("go"); if(b)b.onclick=()=>location.hash="#/main";
 }
 
-async function renderHome(){ if(!authGuard()) return; app.innerHTML='';
-  const c=el(`<section class='card'><div class='row'><button id='out'>Выйти</button></div><h2>Главная</h2><div id='stats'></div><div class='row'><button id='lb'>Лидерборд</button><button id='vote'>Голосовать</button><button id='check'>Проверить</button></div><p id='err' class='error'></p></section>`);app.appendChild(c);
-  c.querySelector('#out').onclick=logout;c.querySelector('#lb').onclick=()=>goto('#/leaderboard');c.querySelector('#vote').onclick=()=>goto('#/vote');
-  c.querySelector('#check').onclick=()=>{ if(session.user.role==='moder') goto('#/moder'); else if(session.user.role==='elder') goto('#/elder'); else c.querySelector('#err').textContent='Ошибка: модерки нет!'; };
+async function renderMain(){
+  if(needAuth()) return location.hash="#/";
+  state.user = {email:state.user.email,...await loadUser(state.user.email)};
+  if(needVerification()) return location.hash="#/verify";
+  $app.innerHTML=`<div class='card'><button class='gray' id='out'>Выйти</button><h2>Главная</h2><p>место: XX</p><p>Points: XX...(X...)</p><div class='row'><button id='lb'>Лидерборд</button><button id='vote'>Голосовать</button><button id='check'>Проверить</button></div><p id='err' class='error'></p></div>`;
+  out.onclick=logout; lb.onclick=()=>location.hash="#/leaderboard"; vote.onclick=()=>location.hash="#/vote";
+  check.onclick=()=>{ if(state.user.role==="moder") location.hash="#/moder"; else if(state.user.role==="elder") location.hash="#/elder"; else document.getElementById("err").textContent="Ошибка: модерки нет!"; };
 }
 
-async function renderVote(){ if(!authGuard()) return; app.innerHTML='<section class="card"><h2>Голосование</h2><p>Реализован пошаговый мастер (10 мест × 5 критериев) через Cloud Functions: saveVoteDraft/submitVote/withdrawVote.</p></section>'; }
-async function renderModer(){ if(!authGuard()) return; if(session.user.role!=='moder') return goto('#/home'); app.innerHTML='<section class="card"><h2>Страница модератора</h2><p>Списки игроков/отправок/заявок, подтверждение и отклонение таблиц, верификация игроков.</p></section>'; }
-async function renderElder(){ if(!authGuard()) return; if(session.user.role!=='elder') return goto('#/home'); app.innerHTML='<section class="card"><h2>Страница старшего модератора</h2><p>Функции модератора + блокировка по device fingerprint + смена роли.</p></section>'; }
-async function renderLeaderboard(){ if(!authGuard()) return; app.innerHTML='<section class="card"><h2>Лидерборд</h2><p>Показывает leaderboardResults, сортировка по averageOverall.</p></section>'; }
-
-async function route(){
-  await loadUser();
-  if(await isBlocked()){ blockedOverlay.classList.remove('hidden'); app.innerHTML=''; return; } else blockedOverlay.classList.add('hidden');
-  const h=location.hash||'#/';
-  if(h==='#/'||h==='#') return renderLogin();
-  if(h==='#/verify') return renderVerify();
-  if(h==='#/home') return renderHome();
-  if(h==='#/vote') return renderVote();
-  if(h==='#/moder') return renderModer();
-  if(h==='#/elder') return renderElder();
-  if(h==='#/leaderboard') return renderLeaderboard();
-  goto('#/');
+async function renderVote(){
+  if(needAuth()) return location.hash="#/"; if(needVerification()) return location.hash="#/verify";
+  const myDoc = await getDoc(doc(db,"leaderboard",state.user.email));
+  if(myDoc.exists()){
+    $app.innerHTML=`<div class='card'><h2>Ваша отправка</h2><pre>${h(JSON.stringify(myDoc.data().tables,null,2))}</pre><p>верификация таблицы: ${myDoc.data().verification||"pending"}</p><button class='red' id='wd'>Отозвать</button><button class='gray' id='back'>Назад</button></div>`;
+    wd.onclick=async()=>{ await updateDoc(doc(db,"leaderboard",state.user.email),{verification:"withdrawn",tables:null}); router();}; back.onclick=()=>location.hash="#/main"; return;
+  }
+  $app.innerHTML=`<div class='card'><h2 class='flash'>Голосование</h2><p>Реализован базовый вариант: заполните оценки JSON для 5 критериев.</p><textarea id='json' style='width:100%;height:180px;'>${h(JSON.stringify(Object.fromEntries(criteria.map(c=>[c,{}])),null,2))}</textarea><button id='send'>Отправить</button><button class='gray' id='back'>Назад</button></div>`;
+  back.onclick=()=>location.hash="#/main";
+  send.onclick=async()=>{ const tables=JSON.parse(document.getElementById("json").value); await setDoc(doc(db,"leaderboard",state.user.email),{sender:state.user.email,tables,verification:"pending",createdAt:serverTimestamp()}); location.hash="#/main"; };
 }
-window.addEventListener('hashchange', route);
-route();
+
+async function renderLeaderboard(){
+  if(needAuth()) return location.hash="#/"; if(needVerification()) return location.hash="#/verify";
+  const users = await getDocs(query(collection(db,"users"),where("verification","==","verified")));
+  const rows=[...users.docs].map(d=>d.data());
+  $app.innerHTML=`<div class='card'><h2>Лидерборд</h2><table class='table'><tr><th>Место</th><th>Имя</th><th>I</th><th>II</th><th>III</th><th>IV</th><th>V</th><th>Общ.</th></tr>${rows.map((u,i)=>`<tr><td>${i+1}</td><td class='${u.role}'>${h(u.name||u.email)}</td><td>0</td><td>0</td><td>0</td><td>0</td><td>0</td><td>0</td></tr>`).join("")}</table><button class='gray' id='back'>Назад</button></div>`;
+  back.onclick=()=>location.hash="#/main";
+}
+
+async function renderModer(requiredRole){
+  if(needAuth()) return location.hash="#/"; if(needVerification()) return location.hash="#/verify";
+  if(state.user.role!==requiredRole) return location.hash="#/main";
+  const users = await getDocs(query(collection(db,"users"),orderBy("name")));
+  $app.innerHTML=`<div class='card'><h2>${requiredRole==="elder"?"Старший модератор":"Модератор"}</h2><p>Базовый список пользователей:</p>${users.docs.map(x=>`<div class='card'><span class='${x.data().role}'>${h(x.data().name||x.id)}</span> (${h(x.id)})<div class='row'><button data-e='${h(x.id)}' class='ver'>${x.data().verification==='verified'?'Снять верификацию':'Верифицировать'}</button>${requiredRole==='elder'?`<button data-e='${h(x.id)}' class='role'>Сменить роль</button><button data-e='${h(x.id)}' class='blk red'>Блокировать</button>`:''}</div></div>`).join("")}<button class='gray' id='back'>Назад</button></div>`;
+  document.querySelectorAll('.ver').forEach(b=>b.onclick=async()=>{ const e=b.dataset.e; const u=await loadUser(e); await updateDoc(doc(db,'users',e),{verification:u.verification==='verified'?'requested':'verified'}); router();});
+  document.querySelectorAll('.role').forEach(b=>b.onclick=async()=>{ const e=b.dataset.e; const r=prompt('role: player/moder/elder'); if(r) await updateDoc(doc(db,'users',e),{role:r}); router();});
+  document.querySelectorAll('.blk').forEach(b=>b.onclick=async()=>{ const e=b.dataset.e; const u=await loadUser(e); await setDoc(doc(db,'blocked',u.deviceFingerprint),{accounts:[e],updatedAt:serverTimestamp()}); router();});
+  back.onclick=()=>location.hash="#/main";
+}
+
+init();

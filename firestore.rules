@@ -1,44 +1,39 @@
 rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
-    function signedIn() { return request.auth != null; }
-    function me() { return get(/databases/$(database)/documents/users/$(request.auth.token.email)); }
-    function isModer() { return signedIn() && me().data.role in ['moder', 'elder']; }
-    function isElder() { return signedIn() && me().data.role == 'elder'; }
+    function isSignedIn() { return request.auth != null; }
+    function isElder() { return isSignedIn() && get(/databases/$(database)/documents/users/$(request.auth.token.email)).data.role == 'elder'; }
+    function isModer() { return isSignedIn() && ['moder','elder'].hasAny([get(/databases/$(database)/documents/users/$(request.auth.token.email)).data.role]); }
 
     match /users/{email} {
-      allow read: if signedIn() && (request.auth.token.email == email || isModer());
-      allow create: if false; // только через Cloud Functions
-      allow update: if signedIn() && request.auth.token.email == email &&
-         request.resource.data.diff(resource.data).changedKeys().hasOnly(['name']);
-      allow delete: if false;
+      allow read: if isSignedIn();
+      allow create: if isSignedIn() && request.auth.token.email == email;
+      allow update: if isSignedIn() && request.auth.token.email == email;
+      allow update, delete: if isModer();
     }
 
-    match /registrationQueue/{id} {
-      allow create: if true;
-      allow read, update, delete: if isModer();
+    match /leaderboard/{email} {
+      allow read: if isSignedIn();
+      allow create, update, delete: if isSignedIn() && request.auth.token.email == email;
+      allow update: if isModer();
     }
 
-    match /leaderboard/{docId} {
-      allow read: if signedIn();
-      allow write: if signedIn() && request.auth.token.email == docId;
-    }
-
-    match /leaderboardResults/{id} {
+    match /leaderboardresults/{docId} {
       allow read: if true;
       allow write: if isModer();
     }
 
-    match /blocked/{id} {
-      allow read, write: if isElder();
+    match /blocked/{device} {
+      allow read: if isModer();
+      allow write: if isElder();
     }
 
-    match /Assets/{id} {
-      allow read, write: if false; // только Admin SDK
+    match /Assets/{docId} {
+      allow read, write: if false; // только через сервер/Cloud Functions
     }
 
-    match /{document=**} {
-      allow read, write: if false;
+    match /emailCodes/{email} {
+      allow read, write: if false; // только сервер
     }
   }
 }

@@ -1,28 +1,42 @@
-# MathClass MVP
+# MathClass (шаблон MVP)
 
-Это каркас приложения под вашу ТЗ.
+Сделан каркас всех страниц и переходов:
+- вход/регистрация
+- верификация email + заявка
+- главная
+- голосование
+- модератор / старший модератор
+- лидерборд
+- блокировка по device fingerprint
 
-## Что уже сделано
-- Страница входа/регистрации.
-- Документ пользователя в `users`.
-- Страница верификации с кодом из email (через Cloud Functions).
-- Базовые маршруты: главная / голосование / модератор / старший модератор / лидерборд.
-- Блокировка устройства (по `deviceFingerprint`) с глобальным оверлеем.
-- Черновик безопасных Firestore Rules (регистрация только через сервер).
+## ВАЖНО ПО БЕЗОПАСНОСТИ
 
-## Важно по безопасности
-Нельзя хранить пароль в Firestore в открытом виде в продакшене.
+Нельзя безопасно хранить пароли пользователей в Firestore в открытом виде с чисто клиентской проверкой.
 Рекомендуется:
-1) использовать Firebase Authentication (email+password),
-2) в Firestore хранить только профиль/роль/статусы,
-3) все критичные операции выполнять через Cloud Functions.
+1. Использовать Firebase Authentication (email/password) для логина.
+2. Firestore хранит только профиль/роль/верификации.
+3. Отправка кода на почту и чтение `Assets/Bot` — только через Cloud Functions (сервер), никогда не из браузера.
 
 ## Пошагово в Firebase
-1. Создать проект (у вас уже есть `mathclass-fun`).
-2. Включить Firestore (production mode).
-3. Загрузить `firestore.rules`.
-4. Развернуть Cloud Functions (`sendVerificationCode`, `confirmEmailCode`).
-5. В `Assets/Bot` заполнить поля `adress` и `password` (mail.ru SMTP).
-6. (Рекомендуется) включить Firebase Auth и мигрировать вход на него.
-7. Создать индексы для запросов из модераторских списков и отправок.
-8. Хостинг: Firebase Hosting, деплой фронтенда.
+
+1. Создать Web app (у вас уже создан).
+2. Включить Authentication -> Email/Password.
+3. В Firestore создать коллекции:
+   - `users` (doc id = email или uid)
+   - `leaderboard`
+   - `leaderboardresults`
+   - `blocked`
+   - `verificationRequests` (рекомендуется отдельная)
+4. В `Assets/Bot` положить поля:
+   - `address`
+   - `password`
+   Доступ только для Cloud Functions.
+5. Деплой правил из `firestore.rules`.
+6. Поднять Cloud Functions:
+   - `sendVerificationCode(email)` генерирует 6-значный код, пишет hash в `emailCodes`, отправляет письмо через SMTP mail.ru
+   - `confirmCode(email, code)` сверяет code/hash и ставит `users.emailChecked=true`
+7. Добавить планировщик/триггер перерасчета `leaderboardresults` после новых подтвержденных таблиц.
+
+## Локальный запуск
+
+Откройте `index.html` через любой статический сервер (например, `python3 -m http.server`).
